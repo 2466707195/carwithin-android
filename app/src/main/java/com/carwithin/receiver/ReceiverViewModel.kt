@@ -43,6 +43,8 @@ data class UiState(
     val preferHevc: Boolean = false,
     /** 0=跟随屏幕 1=最高 720p 2=最高 540p（弱设备降规格换流畅） */
     val quality: Int = 0,
+    /** 用 SurfaceView 渲染：绕过 Compose 合成，模拟器上快很多 */
+    val useSurfaceView: Boolean = false,
     val phase: Phase = Phase.IDLE,
     val status: String = "未连接",
     val format: VideoFormatInfo? = null,
@@ -76,6 +78,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
             audioEnabled = prefs.getBoolean(KEY_AUDIO, true),
             preferHevc = prefs.getBoolean(KEY_HEVC, false),
             quality = prefs.getInt(KEY_QUALITY, 0),
+            useSurfaceView = prefs.getBoolean(KEY_SURFACE_VIEW, EmulatorInfo.isEmulator(app)),
             recents = prefs.getString(KEY_RECENTS, "")?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
         )
     )
@@ -90,6 +93,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     private var socket: WebSocket? = null
     private var httpClient: OkHttpClient? = null
     private var surface: Surface? = null
+    private var ownsSurface = true
 
     private var wantsConnection = false
     private var readySent = false
@@ -168,6 +172,11 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         sendDisplay(force = true)
     }
 
+    fun setUseSurfaceView(enabled: Boolean) {
+        _state.update { it.copy(useSurfaceView = enabled) }
+        prefs.edit().putBoolean(KEY_SURFACE_VIEW, enabled).apply()
+    }
+
     fun forget(host: String) {
         val updated = _state.value.recents.filter { it != host }
         _state.update { it.copy(recents = updated) }
@@ -185,20 +194,26 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         if (changed) sendDisplay(force = false)
     }
 
-    fun attachSurface(target: Surface) {
+    /**
+     * @param releaseOnDetach 这个 Surface 是不是我们自己 new 出来的。
+     *   TextureView 的 Surface 要我们释放；SurfaceView 的 holder.surface 属于控件，不能碰。
+     */
+    fun attachSurface(target: Surface, releaseOnDetach: Boolean = true) {
         if (surface !== target) {
             video.release()
-            surface?.release()
+            if (ownsSurface) surface?.release()
         }
         surface = target
+        ownsSurface = releaseOnDetach
         val format = pendingFormat ?: return
         startDecoder(format)
     }
 
     fun detachSurface() {
         video.release()
-        surface?.release()
+        if (ownsSurface) surface?.release()
         surface = null
+        ownsSurface = true
     }
 
     fun resumeIfNeeded() {
@@ -751,6 +766,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_AUDIO = "audio"
         const val KEY_HEVC = "hevc"
         const val KEY_QUALITY = "quality"
+        const val KEY_SURFACE_VIEW = "surfaceView"
         const val KEY_RECENTS = "recents"
         const val KEY_VIEWER = "viewer"
     }

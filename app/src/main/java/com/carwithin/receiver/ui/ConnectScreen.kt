@@ -24,12 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carwithin.receiver.Phase
 import com.carwithin.receiver.ReceiverViewModel
+import com.carwithin.receiver.EmulatorInfo
 import com.carwithin.receiver.UiState
 
 @Composable
@@ -134,6 +136,16 @@ private fun AddressCard(vm: ReceiverViewModel, state: UiState) {
             )
         }
 
+        if (EmulatorInfo.isEmulator(LocalContext.current)) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "检测到模拟器：模拟器的虚拟网络扫不到局域网设备，请直接在上面的地址栏手填手机 IP。",
+                fontSize = 12.sp,
+                color = Aurora.Warning,
+                lineHeight = 17.sp
+            )
+        }
+
         if (state.scanResults.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             state.scanResults.forEach { host ->
@@ -224,6 +236,13 @@ private fun OptionsCard(vm: ReceiverViewModel, state: UiState) {
             QualityChip("720p", state.quality == 1) { vm.setQuality(1) }
             QualityChip("540p", state.quality == 2) { vm.setQuality(2) }
         }
+        Spacer(Modifier.height(14.dp))
+        AuroraToggleRow(
+            title = "SurfaceView 渲染",
+            detail = "绕过 Compose 合成层，模拟器/低端机上明显更快；真机一般不用开。画面异常时关掉。",
+            checked = state.useSurfaceView,
+            onChange = vm::setUseSurfaceView
+        )
     }
 }
 

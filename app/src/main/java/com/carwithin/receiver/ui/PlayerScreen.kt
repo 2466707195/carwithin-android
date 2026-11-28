@@ -2,6 +2,8 @@ package com.carwithin.receiver.ui
 
 import android.graphics.SurfaceTexture
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -62,7 +64,7 @@ fun PlayerScreen(vm: ReceiverViewModel, state: UiState) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val aspect = state.format?.aspect ?: (16f / 9f)
             Box(Modifier.aspectRatio(aspect, matchHeightConstraintsFirst = aspect < 1f)) {
-                VideoSurface(vm)
+                VideoSurface(vm, state.useSurfaceView)
                 TouchLayer(
                     onTouches = vm::sendTouches,
                     onWake = { wakeToken++ }
@@ -89,40 +91,62 @@ fun PlayerScreen(vm: ReceiverViewModel, state: UiState) {
 }
 
 @Composable
-private fun VideoSurface(vm: ReceiverViewModel) {
-    AndroidView(
-        factory = { context ->
-            // 用 TextureView 而不是 SurfaceView：SurfaceView 是独立图层，
-            // 被 Compose 的黑色底板盖住时就是「有声音有触控、画面全黑」，很难查。
-            TextureView(context).apply {
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(
-                        texture: SurfaceTexture,
-                        width: Int,
-                        height: Int
-                    ) {
-                        vm.attachSurface(Surface(texture))
-                    }
+private fun VideoSurface(vm: ReceiverViewModel, useSurfaceView: Boolean) {
+    if (useSurfaceView) {
+        AndroidView(
+            factory = { context ->
+                SurfaceView(context).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            // SurfaceView 的 Surface 归控件所有，别释放
+                            vm.attachSurface(holder.surface, releaseOnDetach = false)
+                        }
 
-                    override fun onSurfaceTextureSizeChanged(
-                        texture: SurfaceTexture,
-                        width: Int,
-                        height: Int
-                    ) {
-                    }
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                        }
 
-                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                        vm.detachSurface()
-                        return true
-                    }
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            vm.detachSurface()
+                        }
+                    })
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
+        AndroidView(
+            factory = { context ->
+                TextureView(context).apply {
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            texture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            vm.attachSurface(Surface(texture))
+                        }
 
-                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                        override fun onSurfaceTextureSizeChanged(
+                            texture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                        }
+
+                        override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                            vm.detachSurface()
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                        }
                     }
                 }
-            }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 }
 
 /**
