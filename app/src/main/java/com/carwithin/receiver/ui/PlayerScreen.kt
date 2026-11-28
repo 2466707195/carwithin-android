@@ -251,7 +251,8 @@ private fun StatsPanel(state: UiState) {
     ) {
         statLine("编码", state.format?.let { "${it.name} ${it.codec}" } ?: "-")
         statLine("画面", state.format?.let { "${it.width}×${it.height} @${it.fps}" } ?: "-")
-        statLine("帧率", "${state.fps} fps · 码率 ${String.format(Locale.US, "%.1f", state.mbps)} Mbps")
+        statLine("帧率", "收 ${state.fps} fps · 上屏 ${state.renderFps} fps")
+        statLine("码率", String.format(Locale.US, "%.1f Mbps", state.mbps))
         statLine("延迟", "${state.latencyMs} ms")
         statLine("同步", if (state.audioClock) "音频主时钟 · 缓冲 ${state.audioBufferMs}ms" else "网络时钟（无伴音）")
         statLine("伴音", "${state.audioPackets} 包")

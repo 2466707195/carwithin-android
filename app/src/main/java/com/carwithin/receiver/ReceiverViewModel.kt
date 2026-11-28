@@ -52,6 +52,7 @@ data class UiState(
     val dropped: Int = 0,
     val lateFrames: Int = 0,
     val rendered: Int = 0,
+    val renderFps: Int = 0,
     val decoder: String = "",
     val audioPackets: Int = 0,
     val audioBufferMs: Int = 0,
@@ -128,6 +129,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     private var tickFrames = 0L
     private var tickBytes = 0L
     private var tickAt = 0L
+    private var tickRendered = 0L
     private var latencySamples = ArrayList<Long>()
 
     init {
@@ -531,6 +533,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         tickAt = System.currentTimeMillis()
         tickFrames = framesReceived
         tickBytes = bytesReceived
+        tickRendered = video.renderedFrames.toLong()
         loopJob = viewModelScope.launch {
             var counter = 0
             while (true) {
@@ -558,6 +561,8 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val elapsed = max((now - tickAt).toDouble() / 1000.0, 0.001)
         val fps = ((framesReceived - tickFrames) / elapsed).toInt()
+        val renderFps = ((video.renderedFrames - tickRendered) / elapsed).toInt().coerceAtLeast(0)
+        tickRendered = video.renderedFrames.toLong()
         val mbps = (bytesReceived - tickBytes) * 8.0 / 1_000_000.0 / elapsed
         tickAt = now
         tickFrames = framesReceived
@@ -581,6 +586,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
                 dropped = video.overflowDrops,
                 lateFrames = video.lateFrames,
                 rendered = video.renderedFrames,
+                renderFps = renderFps,
                 decoder = video.decoderName,
                 audioPackets = audio.packets,
                 audioBufferMs = audio.bufferMs,
