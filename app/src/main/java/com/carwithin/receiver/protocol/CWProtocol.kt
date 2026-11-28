@@ -46,7 +46,16 @@ class VideoFrame(
     val keyframe: Boolean,
     val timestampUs: Long,
     val sample: ByteArray
-)
+) {
+    /**
+     * 送给解码器的时间戳，含义是「我们希望这一帧在本地哪个时刻上屏（µs）」。
+     *
+     * 不能直接用 [timestampUs]：那是服务端收到这一帧的时刻，编码器一抖就会连着几帧
+     * 同一个时间戳涌过来，按它排期就会一阵一阵地出画面（看起来就是掉帧）。
+     * 由接收端自己按帧间隔重排，才能匀速播放。
+     */
+    var ptsUs: Long = timestampUs
+}
 
 class AudioPacket(
     val timestampUs: Long,

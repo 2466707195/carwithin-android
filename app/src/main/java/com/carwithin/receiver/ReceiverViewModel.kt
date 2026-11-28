@@ -12,6 +12,7 @@ import com.carwithin.receiver.net.LanScanner
 import com.carwithin.receiver.protocol.CWParser
 import com.carwithin.receiver.protocol.TouchPoint
 import com.carwithin.receiver.protocol.VideoFormatInfo
+import com.carwithin.receiver.protocol.VideoFrame
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +41,8 @@ data class UiState(
     val port: String = "9888",
     val audioEnabled: Boolean = true,
     val preferHevc: Boolean = false,
+    /** 0=跟随屏幕 1=最高 720p 2=最高 540p（弱设备降规格换流畅） */
+    val quality: Int = 0,
     val phase: Phase = Phase.IDLE,
     val status: String = "未连接",
     val format: VideoFormatInfo? = null,
@@ -71,6 +74,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
             port = prefs.getString(KEY_PORT, "9888") ?: "9888",
             audioEnabled = prefs.getBoolean(KEY_AUDIO, true),
             preferHevc = prefs.getBoolean(KEY_HEVC, false),
+            quality = prefs.getInt(KEY_QUALITY, 0),
             recents = prefs.getString(KEY_RECENTS, "")?.split("\n")?.filter { it.isNotBlank() } ?: emptyList()
         )
     )
@@ -115,6 +119,10 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     private var preferConfigRecordCsd = false
     private var h264FallbackTried = false
 
+    /** 自己排的上屏节奏（本地 ns）。0 表示需要重锚。 */
+    private var pacingNanos = 0L
+    private var frameIntervalNanos = 66_666_667L
+
     private var framesReceived = 0L
     private var bytesReceived = 0L
     private var tickFrames = 0L
@@ -150,6 +158,12 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     fun setPreferHevc(enabled: Boolean) {
         _state.update { it.copy(preferHevc = enabled) }
         prefs.edit().putBoolean(KEY_HEVC, enabled).apply()
+    }
+
+    fun setQuality(level: Int) {
+        _state.update { it.copy(quality = level) }
+        prefs.edit().putInt(KEY_QUALITY, level).apply()
+        sendDisplay(force = true)
     }
 
     fun forget(host: String) {
@@ -248,6 +262,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         readySent = false
         audioSubscribed = false
         hasNetworkClock = false
+        pacingNanos = 0L
         resetCounters()
 
         _state.update { it.copy(phase = Phase.CONNECTING, status = "正在连接…", format = null) }
@@ -411,20 +426,22 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onFormat(format: VideoFormatInfo) {
         pendingFormat = format
+        frameIntervalNanos = if (format.fps in 1..120) 1_000_000_000L / format.fps else 66_666_667L
+        pacingNanos = 0L
         _state.update { it.copy(format = format, status = "正在解码 ${format.name}…") }
         if (surface != null) startDecoder(format)
     }
 
     private fun startDecoder(format: VideoFormatInfo) {
         val target = surface ?: return
-        if (video.configure(format, target, clock, preferConfigRecordCsd)) {
+        if (video.configure(format, target, preferConfigRecordCsd)) {
             _state.update { it.copy(phase = Phase.WAITING) }
             return
         }
         if (format.isHevc && !preferConfigRecordCsd) {
             // Annex-B 形式被拒，换整条 hvcC 再试一次
             preferConfigRecordCsd = true
-            if (video.configure(format, target, clock, true)) {
+            if (video.configure(format, target, true)) {
                 _state.update { it.copy(phase = Phase.WAITING) }
                 return
             }
@@ -470,6 +487,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         lastFrameAt = System.currentTimeMillis()
+        frame.ptsUs = nextPtsFor()
         video.submit(frame)
 
         if (_state.value.phase != Phase.STREAMING) {
@@ -484,8 +502,30 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---------------------------------------------------------------- 定时任务
+    /**
+     * 决定这一帧什么时候上屏，返回给解码器的 PTS（µs）。
+     *
+     * 节奏由接收端自己排：目标 = max(上一帧目标 + 帧间隔, 现在 + 抖动缓冲)。
+     * 抖动缓冲跟音频缓冲深度挂钩 —— 声音晚多久出声，画面就晚多久上屏，
+     * 既匀速、又不跑偏口型，延迟也不会越堆越大。
+     */
+    private fun nextPtsFor(): Long {
+        val now = System.nanoTime()
 
+        val audioLead = if (audio.running) audio.bufferMs.toLong() * 1_000_000L else 0L
+        val jitter = (if (audioLead > 0L) audioLead + 40_000_000L else 90_000_000L)
+            .coerceIn(60_000_000L, 400_000_000L)
+        val floor = now + jitter
+
+        var target = if (pacingNanos == 0L) floor else maxOf(pacingNanos, floor)
+        // 队列堆太深就重锚：宁可跳一下，也不要越拖越久。
+        if (target > now + 400_000_000L) target = floor
+
+        pacingNanos = target + frameIntervalNanos
+        return target / 1000L
+    }
+
+    // ---------------------------------------------------------------- 定时任务
     private fun startLoop() {
         loopJob?.cancel()
         tickAt = System.currentTimeMillis()
@@ -606,13 +646,14 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         if (!force && abs(displayWidth - lastSentWidth) < 8 && abs(displayHeight - lastSentHeight) < 8) {
             return
         }
-        lastSentWidth = displayWidth
-        lastSentHeight = displayHeight
+        val limited = limitedSize(displayWidth, displayHeight)
+        lastSentWidth = limited.first
+        lastSentHeight = limited.second
         send(
             JSONObject()
                 .put("type", "display")
-                .put("w", displayWidth)
-                .put("h", displayHeight)
+                .put("w", limited.first)
+                .put("h", limited.second)
                 .put("dpr", displayDensity.toDouble())
                 .put("sw", displayWidth)
                 .put("sh", displayHeight)
@@ -621,6 +662,18 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
                 .put("fullscreen", true)
                 .put("ua", "CarWithinReceiver/1.0 (Android)")
         )
+    }
+
+    /** 按用户选的画质上限等比缩小上报尺寸，手机就会按这个规格编码。 */
+    private fun limitedSize(width: Int, height: Int): Pair<Int, Int> {
+        val limit = when (_state.value.quality) {
+            1 -> 1280 to 720
+            2 -> 960 to 540
+            else -> return width to height
+        }
+        if (width <= limit.first && height <= limit.second) return width to height
+        val scale = minOf(limit.first.toFloat() / width, limit.second.toFloat() / height)
+        return maxOf(160, (width * scale).toInt()) to maxOf(160, (height * scale).toInt())
     }
 
     private fun updateAudioSubscription() {
@@ -691,6 +744,7 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_PORT = "port"
         const val KEY_AUDIO = "audio"
         const val KEY_HEVC = "hevc"
+        const val KEY_QUALITY = "quality"
         const val KEY_RECENTS = "recents"
         const val KEY_VIEWER = "viewer"
     }

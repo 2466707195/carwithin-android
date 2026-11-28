@@ -23,7 +23,6 @@ class VideoDecoder {
 
     private val lock = Any()
     private var codec: MediaCodec? = null
-    private var clock: PlaybackClock? = null
     private var decoding = false
 
     private val thread = HandlerThread("cw-video").apply { start() }
@@ -65,7 +64,6 @@ class VideoDecoder {
     fun configure(
         format: VideoFormatInfo,
         target: Surface,
-        playbackClock: PlaybackClock,
         preferConfigRecord: Boolean = false
     ): Boolean {
         release()
@@ -101,7 +99,6 @@ class VideoDecoder {
             decoder.configure(mediaFormat, target, null, 0)
             synchronized(lock) {
                 codec = decoder
-                clock = playbackClock
                 decoding = true
                 decoderName = decoder.name
                 renderedFrames = 0
@@ -147,7 +144,6 @@ class VideoDecoder {
             decoding = false
             decoder = codec
             codec = null
-            clock = null
             inbandPrefix = null
             pending.clear()
             freeInputs.clear()
@@ -187,7 +183,7 @@ class VideoDecoder {
         }
 
         try {
-            decoder.queueInputBuffer(index, 0, size, frame.timestampUs, 0)
+            decoder.queueInputBuffer(index, 0, size, frame.ptsUs, 0)
             submittedFrames++
         } catch (t: Throwable) {
             freeInputs.addLast(index)
@@ -222,20 +218,15 @@ class VideoDecoder {
                     return
                 }
                 renderedFrames++
-                val playbackClock = clock
-                if (playbackClock == null || !playbackClock.isReady) {
-                    decoder.releaseOutputBuffer(index, true)
-                    return
-                }
-                val target = playbackClock.localNanosFor(info.presentationTimeUs)
+
+                // PTS 就是我们排好的上屏时刻（µs），直接按它提交；已经过期就立刻显示。
+                val renderAtNanos = info.presentationTimeUs * 1_000L
                 val now = System.nanoTime()
-                val delta = target - now
-                if (delta < -150_000_000L) {
-                    // 已经晚了 150ms 以上：再等只会越拖越远，直接显示。
+                if (renderAtNanos < now - 150_000_000L) {
                     lateFrames++
                     decoder.releaseOutputBuffer(index, true)
                 } else {
-                    decoder.releaseOutputBuffer(index, if (delta < 0L) now else target)
+                    decoder.releaseOutputBuffer(index, if (renderAtNanos < now) now else renderAtNanos)
                 }
             } catch (_: Throwable) {
             }

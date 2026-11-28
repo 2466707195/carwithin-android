@@ -1,6 +1,7 @@
 package com.carwithin.receiver.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -207,6 +208,46 @@ private fun OptionsCard(vm: ReceiverViewModel, state: UiState) {
             detail = "更省带宽；设备解不动会自动退回 H.264 重连。",
             checked = state.preferHevc,
             onChange = vm::setPreferHevc
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("画质上限", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Aurora.Ink)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            "画面卡顿时调低一档：手机会按更小的分辨率编码，解码压力直接下降。",
+            fontSize = 12.sp,
+            color = Aurora.Muted,
+            lineHeight = 17.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityChip("跟随屏幕", state.quality == 0) { vm.setQuality(0) }
+            QualityChip("720p", state.quality == 1) { vm.setQuality(1) }
+            QualityChip("540p", state.quality == 2) { vm.setQuality(2) }
+        }
+    }
+}
+
+@Composable
+private fun QualityChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Aurora.Brand.copy(alpha = 0.12f) else Color.White)
+            .border(
+                1.dp,
+                if (selected) Aurora.Brand else Aurora.Line,
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) Aurora.Brand else Aurora.Ink
         )
     }
 }
