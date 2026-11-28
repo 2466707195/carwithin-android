@@ -48,6 +48,8 @@ data class UiState(
     val mbps: Double = 0.0,
     val dropped: Int = 0,
     val lateFrames: Int = 0,
+    val rendered: Int = 0,
+    val decoder: String = "",
     val audioPackets: Int = 0,
     val audioBufferMs: Int = 0,
     val audioClock: Boolean = false,
@@ -109,6 +111,10 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     private var lastFrameAt = 0L
     private var connectedAt = 0L
 
+    /** H.265 参数集形式：false=Annex-B 裸 NAL，true=整条 hvcC。解不出图时自动换一种再试。 */
+    private var preferConfigRecordCsd = false
+    private var h264FallbackTried = false
+
     private var framesReceived = 0L
     private var bytesReceived = 0L
     private var tickFrames = 0L
@@ -164,14 +170,19 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun attachSurface(target: Surface) {
+        if (surface !== target) {
+            video.release()
+            surface?.release()
+        }
         surface = target
         val format = pendingFormat ?: return
         startDecoder(format)
     }
 
     fun detachSurface() {
-        surface = null
         video.release()
+        surface?.release()
+        surface = null
     }
 
     fun resumeIfNeeded() {
@@ -205,6 +216,8 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         remember(target)
         wantsConnection = true
         reconnectAttempt = 0
+        preferConfigRecordCsd = false
+        h264FallbackTried = false
         open()
     }
 
@@ -404,9 +417,17 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startDecoder(format: VideoFormatInfo) {
         val target = surface ?: return
-        if (video.configure(format, target, clock)) {
+        if (video.configure(format, target, clock, preferConfigRecordCsd)) {
             _state.update { it.copy(phase = Phase.WAITING) }
             return
+        }
+        if (format.isHevc && !preferConfigRecordCsd) {
+            // Annex-B 形式被拒，换整条 hvcC 再试一次
+            preferConfigRecordCsd = true
+            if (video.configure(format, target, clock, true)) {
+                _state.update { it.copy(phase = Phase.WAITING) }
+                return
+            }
         }
         if (format.isHevc && _state.value.preferHevc) {
             setPreferHevc(false)
@@ -519,6 +540,8 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
                 latencyMs = latency,
                 dropped = video.overflowDrops,
                 lateFrames = video.lateFrames,
+                rendered = video.renderedFrames,
+                decoder = video.decoderName,
                 audioPackets = audio.packets,
                 audioBufferMs = audio.bufferMs,
                 audioClock = clock.usesAudioClock
@@ -535,6 +558,39 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
             if (now - connectedAt > 10000 && _state.value.phase == Phase.WAITING) {
                 _state.update { it.copy(status = "已连接但没有画面，正在请求关键帧…") }
             }
+        }
+        checkDecodeHealth()
+    }
+
+    /**
+     * 「帧在进、画面不出」的自愈：喂了足够多帧却一帧都没渲染出来，
+     * 依次换 H.265 参数集形式、再退回 H.264。每步只做一次，避免无限重连。
+     */
+    private fun checkDecodeHealth() {
+        val format = pendingFormat ?: return
+        if (video.renderedFrames > 0) return
+        if (video.submittedFrames < 10) return
+
+        if (format.isHevc && !preferConfigRecordCsd) {
+            preferConfigRecordCsd = true
+            _state.update { it.copy(status = "H.265 没有出图，换一种参数集形式重试…") }
+            surface?.let { startDecoder(format) }
+            return
+        }
+        if (format.isHevc && !h264FallbackTried) {
+            h264FallbackTried = true
+            setPreferHevc(false)
+            _state.update {
+                it.copy(status = "H.265 在这台设备上出不了画面，正在切 H.264 重连（也可在 CarWithin 里直接把编码改成 H.264）")
+            }
+            viewModelScope.launch {
+                delay(600)
+                open()
+            }
+            return
+        }
+        _state.update {
+            it.copy(status = "解码器没有输出（${video.decoderName}），可在 CarWithin 调低分辨率或改 H.264 再试")
         }
     }
 

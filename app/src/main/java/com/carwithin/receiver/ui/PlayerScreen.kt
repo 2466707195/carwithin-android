@@ -1,7 +1,8 @@
 package com.carwithin.receiver.ui
 
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,20 +92,33 @@ fun PlayerScreen(vm: ReceiverViewModel, state: UiState) {
 private fun VideoSurface(vm: ReceiverViewModel) {
     AndroidView(
         factory = { context ->
-            SurfaceView(context).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                holder.addCallback(object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(holder: SurfaceHolder) {
-                        vm.attachSurface(holder.surface)
+            // 用 TextureView 而不是 SurfaceView：SurfaceView 是独立图层，
+            // 被 Compose 的黑色底板盖住时就是「有声音有触控、画面全黑」，很难查。
+            TextureView(context).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(
+                        texture: SurfaceTexture,
+                        width: Int,
+                        height: Int
+                    ) {
+                        vm.attachSurface(Surface(texture))
                     }
 
-                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    override fun onSurfaceTextureSizeChanged(
+                        texture: SurfaceTexture,
+                        width: Int,
+                        height: Int
+                    ) {
                     }
 
-                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
                         vm.detachSurface()
+                        return true
                     }
-                })
+
+                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                    }
+                }
             }
         },
         modifier = Modifier.fillMaxSize()
@@ -241,6 +255,8 @@ private fun StatsPanel(state: UiState) {
         statLine("延迟", "${state.latencyMs} ms")
         statLine("同步", if (state.audioClock) "音频主时钟 · 缓冲 ${state.audioBufferMs}ms" else "网络时钟（无伴音）")
         statLine("伴音", "${state.audioPackets} 包")
+        statLine("渲染", "${state.rendered} 帧")
+        statLine("解码器", state.decoder.ifEmpty { "—" }.take(26))
         statLine("丢帧", "溢出 ${state.dropped} · 迟到 ${state.lateFrames}")
     }
 }

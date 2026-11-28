@@ -109,11 +109,26 @@ object CWParser {
  */
 object AnnexB {
 
-    fun lengthPrefixedToAnnexB(source: ByteArray, destination: ByteBuffer): Int {
+    /**
+     * @param prefix 关键帧前垫进去的 Annex-B 参数集（VPS/SPS/PPS 或 SPS/PPS）。
+     *   有些解码器不完全认 csd，把参数集随关键帧再送一次就能出图。
+     */
+    fun lengthPrefixedToAnnexB(
+        source: ByteArray,
+        destination: ByteBuffer,
+        prefix: ByteArray? = null
+    ): Int {
         destination.clear()
         val capacity = destination.capacity()
-        var offset = 0
         var written = 0
+
+        if (prefix != null && prefix.isNotEmpty()) {
+            if (prefix.size > capacity) return 0
+            destination.put(prefix)
+            written = prefix.size
+        }
+
+        var offset = 0
         while (offset + 4 <= source.size) {
             val length = ((source[offset].toInt() and 0xFF) shl 24) or
                     ((source[offset + 1].toInt() and 0xFF) shl 16) or
@@ -181,6 +196,41 @@ object ParameterSets {
     fun hevcRecord(record: ByteArray): ByteArray? {
         if (record.size <= 23 || record[0].toInt() != 1) return null
         return record
+    }
+
+    /**
+     * hvcC → Annex-B 形式的 VPS+SPS+PPS（按这个顺序，每个带起始码）。
+     *
+     * 有些设备的 H.265 解码器只认这种「裸 NAL + 起始码」的参数集，
+     * 喂整条 hvcC 记录会 configure 成功但一帧都出不来 —— 所以两种都要能试。
+     */
+    fun hevcAnnexB(record: ByteArray): ByteArray? {
+        if (record.size <= 23 || record[0].toInt() != 1) return null
+        val arrayCount = record[22].toInt() and 0xFF
+        var index = 23
+        var vps: ByteArray? = null
+        var sps: ByteArray? = null
+        var pps: ByteArray? = null
+
+        for (array in 0 until arrayCount) {
+            if (index + 3 > record.size) break
+            val nalType = record[index].toInt() and 0x3F
+            val count = ((record[index + 1].toInt() and 0xFF) shl 8) or (record[index + 2].toInt() and 0xFF)
+            index += 3
+            for (unit in 0 until count) {
+                val read = readUnit(record, index) ?: break
+                when (nalType) {
+                    32 -> if (vps == null) vps = read.first
+                    33 -> if (sps == null) sps = read.first
+                    34 -> if (pps == null) pps = read.first
+                }
+                index = read.second
+            }
+        }
+
+        val units = listOfNotNull(vps, sps, pps)
+        if (units.isEmpty()) return null
+        return AnnexB.withStartCode(*units.toTypedArray())
     }
 
     private fun readUnit(record: ByteArray, index: Int): Pair<ByteArray, Int>? {

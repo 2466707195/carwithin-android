@@ -32,6 +32,9 @@ class VideoDecoder {
     private val pending = ArrayDeque<VideoFrame>()
     private val freeInputs = ArrayDeque<Int>()
 
+    /** 关键帧前垫的参数集（Annex-B），用来救那些不完全认 csd 的解码器。 */
+    private var inbandPrefix: ByteArray? = null
+
     @Volatile
     var lateFrames: Int = 0
         private set
@@ -44,9 +47,27 @@ class VideoDecoder {
     var overflowDrops: Int = 0
         private set
 
+    @Volatile
+    var renderedFrames: Int = 0
+        private set
+
+    @Volatile
+    var decoderName: String = ""
+        private set
+
     var onFatalError: ((String) -> Unit)? = null
 
-    fun configure(format: VideoFormatInfo, target: Surface, playbackClock: PlaybackClock): Boolean {
+    /**
+     * @param preferConfigRecord H.265 参数集用哪种形式塞 csd-0：
+     *   false = Annex-B 裸 NAL（多数设备），true = 整条 hvcC 记录（少数设备）。
+     *   H.264 不受这个开关影响，始终拆成 csd-0=SPS / csd-1=PPS。
+     */
+    fun configure(
+        format: VideoFormatInfo,
+        target: Surface,
+        playbackClock: PlaybackClock,
+        preferConfigRecord: Boolean = false
+    ): Boolean {
         release()
 
         val mime = if (format.isHevc) {
@@ -60,12 +81,18 @@ class VideoDecoder {
         mediaFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1024 * 1024)
 
         if (format.isHevc) {
-            val hvcC = ParameterSets.hevcRecord(record) ?: return false
-            mediaFormat.setByteBuffer("csd-0", ByteBuffer.wrap(hvcC))
+            val csd = if (preferConfigRecord) {
+                ParameterSets.hevcRecord(record)
+            } else {
+                ParameterSets.hevcAnnexB(record)
+            } ?: return false
+            mediaFormat.setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+            inbandPrefix = ParameterSets.hevcAnnexB(record)
         } else {
             val sets = ParameterSets.h264(record) ?: return false
             mediaFormat.setByteBuffer("csd-0", ByteBuffer.wrap(sets.first))
             mediaFormat.setByteBuffer("csd-1", ByteBuffer.wrap(sets.second))
+            inbandPrefix = sets.first + sets.second
         }
 
         return try {
@@ -76,6 +103,11 @@ class VideoDecoder {
                 codec = decoder
                 clock = playbackClock
                 decoding = true
+                decoderName = decoder.name
+                renderedFrames = 0
+                submittedFrames = 0
+                lateFrames = 0
+                overflowDrops = 0
                 pending.clear()
                 freeInputs.clear()
             }
@@ -116,6 +148,7 @@ class VideoDecoder {
             decoder = codec
             codec = null
             clock = null
+            inbandPrefix = null
             pending.clear()
             freeInputs.clear()
         }
@@ -142,7 +175,11 @@ class VideoDecoder {
             return
         }
 
-        val size = AnnexB.lengthPrefixedToAnnexB(frame.sample, buffer)
+        val size = AnnexB.lengthPrefixedToAnnexB(
+            frame.sample,
+            buffer,
+            if (frame.keyframe) inbandPrefix else null
+        )
         if (size <= 0) {
             overflowDrops++
             freeInputs.addLast(index)
@@ -184,6 +221,7 @@ class VideoDecoder {
                     decoder.releaseOutputBuffer(index, false)
                     return
                 }
+                renderedFrames++
                 val playbackClock = clock
                 if (playbackClock == null || !playbackClock.isReady) {
                     decoder.releaseOutputBuffer(index, true)
