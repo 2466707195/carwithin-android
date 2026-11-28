@@ -281,24 +281,27 @@ class ReceiverViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (socket !== webSocket) return
             handleText(text)
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (socket !== webSocket) return
             handleBinary(bytes.toByteArray())
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            handleClosed()
+            handleClosed(webSocket)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            handleClosed()
+            handleClosed(webSocket)
         }
     }
 
-    private fun handleClosed() {
-        if (socket == null && !wantsConnection) return
+    private fun handleClosed(from: WebSocket) {
+        // 只处理「当前这条」连接的回调，旧连接迟到的失败不会把新连接也拆掉。
+        if (socket !== from) return
         socket = null
         video.release()
         audio.release()
