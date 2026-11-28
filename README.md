@@ -49,13 +49,40 @@ H.264 拆成 csd-0=SPS、csd-1=PPS，H.265 直接把整条 hvcC 放进 csd-0。
 
 ## 构建
 
-仓库已配 GitHub Actions，推代码即在 ubuntu runner 上出 debug APK：
+### 本地构建（这台机器已经装好）
+
+Android 需要三样东西：JDK、Gradle、Android SDK。本机原本只有 JDK 21，
+所以把另外两样装进了工作区里的 `.toolchain/`（**不动系统环境变量**）：
+
+```
+.toolchain/
+├─ android-sdk/            cmdline-tools + platforms/android-34 + build-tools/34.0.0
+└─ gradle-8.7/            Gradle 发行版（从腾讯镜像下的，services.gradle.org 这边不通）
+```
+
+一条命令出包：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-local.ps1
+```
+
+脚本会自动做这几件事：找到 `.toolchain/android-sdk` → 写 `local.properties` →
+用 `.toolchain/gradle-8.7/bin/gradle.bat` 跑 `:app:assembleDebug` → 打印 APK 路径。
+加 `-Release` 出 release 包。首次构建约 4 分钟（下依赖），之后增量 10 秒左右。
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`（debug 证书签名，可直接安装）。
+
+> 网络说明：`services.gradle.org` 与 `repo1.maven.org` 在这台机器上不通，
+> 所以 Gradle 走腾讯镜像下载；构建时的依赖仍然从 `dl.google.com` 和
+> `repo.maven.apache.org` 取，这两个通。
+
+### 云端构建
+
+仓库也配了 GitHub Actions，推代码即在 ubuntu runner 上出同样的 debug APK：
 
 ```bash
 gh run download <run-id> -n app-debug-apk -D build-out
 ```
-
-APK 用 debug 证书签名（v2/v3），可以直接安装，不需要再签。
 
 ## 说明
 
